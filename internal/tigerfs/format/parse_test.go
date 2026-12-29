@@ -1,6 +1,7 @@
 package format
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -404,15 +405,89 @@ func TestParseJSON_Numbers(t *testing.T) {
 		colMap[col] = values[i]
 	}
 
-	// JSON numbers are parsed as float64
-	if id, ok := colMap["id"].(float64); !ok || id != 123 {
-		t.Errorf("Expected id=123 (float64), got %v (%T)", colMap["id"], colMap["id"])
+	// JSON numbers are parsed as json.Number, which keeps their text
+	if id, ok := colMap["id"].(json.Number); !ok || id != "123" {
+		t.Errorf("Expected id=123 (json.Number), got %v (%T)", colMap["id"], colMap["id"])
 	}
-	if price, ok := colMap["price"].(float64); !ok || price != 45.67 {
+	if price, ok := colMap["price"].(json.Number); !ok || price != "45.67" {
 		t.Errorf("Expected price=45.67, got %v", colMap["price"])
 	}
-	if count, ok := colMap["count"].(float64); !ok || count != -10 {
+	if count, ok := colMap["count"].(json.Number); !ok || count != "-10" {
 		t.Errorf("Expected count=-10, got %v", colMap["count"])
+	}
+}
+
+func TestParseJSON_LargeNumbersKeepTheirText(t *testing.T) {
+	// A float64 would round the bigint to 1234567890123456768 and the
+	// numeric to 1.2345678901234567, and print 1000000 as 1e+06.
+	jsonStr := `{"account_id": 1234567890123456789, "amount": 1.234567890123456789, "big": 1000000, "meta": {"n": 1234567890123456789}}`
+
+	columns, values, err := ParseJSON(jsonStr)
+	if err != nil {
+		t.Fatalf("ParseJSON failed: %v", err)
+	}
+
+	colMap := make(map[string]interface{})
+	for i, col := range columns {
+		colMap[col] = values[i]
+	}
+
+	for col, want := range map[string]string{
+		"account_id": "1234567890123456789",
+		"amount":     "1.234567890123456789",
+		"big":        "1000000",
+	} {
+		if got, ok := colMap[col].(json.Number); !ok || string(got) != want {
+			t.Errorf("Expected %s=%s, got %v (%T)", col, want, colMap[col], colMap[col])
+		}
+	}
+
+	meta, ok := colMap["meta"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("Expected nested object, got %T", colMap["meta"])
+	}
+	if got, ok := meta["n"].(json.Number); !ok || got != "1234567890123456789" {
+		t.Errorf("Expected nested n=1234567890123456789, got %v (%T)", meta["n"], meta["n"])
+	}
+}
+
+func TestParseJSON_TrailingDataIsAnError(t *testing.T) {
+	// Stale bytes after the object must still fail the write
+	for _, jsonStr := range []string{`{"id": 1}}`, `{"id": 1} 0`, `{"id": 1}{"id": 2}`} {
+		if _, _, err := ParseJSON(jsonStr); err == nil {
+			t.Errorf("Expected error for %q", jsonStr)
+		}
+	}
+}
+
+func TestParseJSONBulk_NumbersKeepTheirText(t *testing.T) {
+	data := []byte(`[{"id": 1, "account_id": 1234567890123456789, "amount": 1.234567890123456789}, {"id": 2, "account_id": 1000000, "amount": 2}]`)
+
+	columns, rows, err := ParseJSONBulk(data)
+	if err != nil {
+		t.Fatalf("ParseJSONBulk failed: %v", err)
+	}
+
+	// Columns are sorted: account_id, amount, id
+	want := [][]string{
+		{"1234567890123456789", "1.234567890123456789", "1"},
+		{"1000000", "2", "2"},
+	}
+	if len(columns) != 3 || len(rows) != len(want) {
+		t.Fatalf("Expected 3 columns and %d rows, got %v and %d rows", len(want), columns, len(rows))
+	}
+	for i, row := range rows {
+		for j, val := range row {
+			if got, ok := val.(json.Number); !ok || string(got) != want[i][j] {
+				t.Errorf("Row %d column %s: expected %s, got %v (%T)", i, columns[j], want[i][j], val, val)
+			}
+		}
+	}
+}
+
+func TestParseJSONBulk_TrailingDataIsAnError(t *testing.T) {
+	if _, _, err := ParseJSONBulk([]byte(`[{"id": 1}]]`)); err == nil {
+		t.Error("Expected error for data after the array")
 	}
 }
 
