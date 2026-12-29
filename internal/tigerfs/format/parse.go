@@ -1,6 +1,7 @@
 package format
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,19 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+// unmarshalJSON is json.Unmarshal, except that numbers decode to json.Number
+// and keep their exact text. A float64 rounds bigint values above 2^53 and
+// long numerics, and prints 1000000 as 1e+06.
+func unmarshalJSON(data []byte, v interface{}) error {
+	if !json.Valid(data) {
+		// Same error as before, including for data after the value
+		return json.Unmarshal(data, v)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
 
 // ParseTSV parses a TSV line into columns and values
 // Format: value1\tvalue2\tvalue3
@@ -167,7 +181,7 @@ func ParseCSVWithHeader(data string) ([]string, []interface{}, error) {
 // Format: {"col1": "value1", "col2": 42, "col3": null}
 func ParseJSON(jsonStr string) ([]string, []interface{}, error) {
 	var data map[string]interface{}
-	if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+	if err := unmarshalJSON([]byte(jsonStr), &data); err != nil {
 		return nil, nil, fmt.Errorf("failed to parse JSON: %w", err)
 	}
 
@@ -319,7 +333,7 @@ func ParseJSONBulk(data []byte) ([]string, [][]interface{}, error) {
 	}
 
 	var records []map[string]interface{}
-	if err := json.Unmarshal(data, &records); err != nil {
+	if err := unmarshalJSON(data, &records); err != nil {
 		return nil, nil, fmt.Errorf("failed to parse JSON array: %w", err)
 	}
 
